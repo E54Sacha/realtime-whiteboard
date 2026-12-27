@@ -69,7 +69,7 @@ Things I'll be tempted to add, but won't in this version:
 | Size of one message | 16 KB |
 | Messages per person | about 30 per second, then ignored; disconnected if it goes on |
 | Items on a board | 5,000 |
-| New rooms | limited per visitor |
+| New rooms | about 10 per minute per visitor. Approximate: Cloudflare counts per connection, so it stops a simple script, not a determined person |
 
 ## Day-by-day plan
 
