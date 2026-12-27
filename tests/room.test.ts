@@ -1,7 +1,7 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { CLOSE, LIMITS, type Action, type ClientMessage, type Drawing, type ServerMessage } from "../shared/protocol";
+import { CLOSE, LIMITS, type Action, type ClientMessage, type Drawing, type Note, type NoteItem, type NoteRef, type ServerMessage } from "../shared/protocol";
 
 const SITE = "https://board.example";
 
@@ -223,6 +223,117 @@ describe("the eraser and undo", () => {
   });
 });
 
+describe("a sticky note", () => {
+  const paper = (name: string, text = ""): Note => ({ id: `drawing-${name}`, kind: "note", color: "#f59e0b", at: [100, 100], text });
+  const ref = (author: Visitor, name: string): NoteRef => ({ by: author.welcome.you, id: `drawing-${name}` });
+
+  async function twoPeople(text = "") {
+    const room = await newRoom();
+    const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
+    await ana.act({ type: "add", drawing: paper("plan", text) });
+    const note = ref(ana, "plan");
+    /** Where the note is and what it says, for a newcomer; and checks that both people were told the same. */
+    const now = async () => {
+      const late = await Visitor.join(room, "Late");
+      late.leave();
+      await expect.poll(() => [ana, bo].map((v) => v.received.filter((m) => m.type === "left").length)).toEqual([++visits, visits]);
+      const [saved] = late.welcome.items as NoteItem[];
+      for (const { received } of [ana, bo]) {
+        let seen: NoteItem | undefined;
+        for (const m of received) {
+          if (m.type === "added") seen = m.items[0] as NoteItem;
+          if (m.type === "changed") seen = { ...seen!, ...m.change };
+          if (m.type === "removed") seen = undefined;
+        }
+        expect(seen).toEqual(saved);
+      }
+      return saved && { at: saved.at, text: saved.text };
+    };
+    let visits = 0;
+    return { room, ana, bo, note, now };
+  }
+
+  it("changed by two people at the same moment ends up the same for everyone, and the last change wins", async () => {
+    const { ana, bo, note, now } = await twoPeople();
+    for (let i = 0; i < 10; i++) {
+      ana.send({ type: "edit", n: 2 + i, gesture: "ana-writes", note, text: `Ana ${i}` });
+      bo.send({ type: "edit", n: 1 + i, gesture: "bo-writes", note, text: `Bo ${i}` });
+    }
+    await expect.poll(() => bo.received.filter((m) => m.type === "ack").length).toBe(10);
+    await expect.poll(() => ana.received.filter((m) => m.type === "ack").length).toBe(10);
+    const last = bo.received.findLast((m) => m.type === "changed")!;
+    expect(last.change).toEqual({ text: (await now())!.text });
+  });
+
+  it("can be moved by one person while another writes on it", async () => {
+    const { ana, bo, note, now } = await twoPeople();
+    ana.send({ type: "edit", n: 2, gesture: "ana-writes", note, text: "Buy" });
+    bo.send({ type: "drag", note, at: [300, 200] });
+    bo.send({ type: "move", n: 1, gesture: "bo-moves", note, at: [900, 400] });
+    ana.send({ type: "edit", n: 3, gesture: "ana-writes", note, text: "Buy milk" });
+    expect((await ana.next("drag")).at).toEqual([300, 200]);
+    await bo.next("ack");
+    await ana.next("ack");
+    await ana.next("ack");
+    expect(await now()).toEqual({ at: [900, 400], text: "Buy milk" });
+  });
+
+  it("goes on top of the others when it's put down", async () => {
+    const { room, ana, bo, note } = await twoPeople();
+    await bo.act({ type: "add", drawing: paper("over") });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await ana.act({ type: "move", gesture: "ana-moves", note, at: [120, 120] });
+    const [plan, over] = (await Visitor.join(room, "Late")).welcome.items as NoteItem[];
+    expect(plan!.top).toBeGreaterThan(over!.top);
+  });
+
+  it("goes back in one undo to what it said before I wrote", async () => {
+    const { ana, bo, note, now } = await twoPeople("before");
+    for (const text of ["a", "af", "aft", "after"]) await bo.act({ type: "edit", gesture: "bo-writes", note, text });
+    await bo.act({ type: "undo" });
+    expect(await now()).toEqual({ at: [100, 100], text: "before" });
+    await ana.act({ type: "move", gesture: "ana-moves", note, at: [500, 500] });
+    await ana.act({ type: "undo" });
+    expect(await now()).toEqual({ at: [100, 100], text: "before" });
+  });
+
+  it("isn't taken back by undo when someone else has changed it since", async () => {
+    const { ana, bo, note, now } = await twoPeople("before");
+    await ana.act({ type: "edit", gesture: "ana-writes", note, text: "Ana" });
+    await bo.act({ type: "edit", gesture: "bo-writes", note, text: "Ana and Bo" });
+    await ana.act({ type: "undo" });
+    expect((await now())!.text).toBe("Ana and Bo");
+    // Ana's first text, then Bo's, then Ana goes on: her undo stops at what Bo wrote.
+    await ana.act({ type: "edit", gesture: "ana-again", note, text: "1" });
+    await bo.act({ type: "edit", gesture: "bo-again", note, text: "1 2" });
+    await ana.act({ type: "edit", gesture: "ana-again", note, text: "1 2 3" });
+    await ana.act({ type: "undo" });
+    expect((await now())!.text).toBe("1 2");
+  });
+
+  it("can be deleted by anyone, brought back by them, and changing a deleted one does nothing", async () => {
+    const { ana, bo, note, now } = await twoPeople("important");
+    await bo.act({ type: "delete", note });
+    await ana.act({ type: "edit", gesture: "ana-writes", note, text: "too late" });
+    expect(await now()).toBe(undefined);
+    await bo.act({ type: "undo" });
+    expect((await now())!.text).toBe("important");
+  });
+
+  it("keeps the count of the board's size right, whatever is written on it", async () => {
+    const { room, ana, bo, note } = await twoPeople("😀 é \n \u0000");
+    await bo.act({ type: "edit", gesture: "bo-writes", note, text: "😀".repeat(100) });
+    await ana.act({ type: "move", gesture: "ana-moves", note, at: [1, 1] });
+    await bo.act({ type: "undo" });
+    await runInDurableObject(env.ROOMS.getByName(room), (_, { storage }) => {
+      const real = storage.sql.exec("SELECT count(*) AS items, sum(length(stroke)) AS length FROM items").one();
+      expect(storage.kv.get("used")).toEqual(real);
+      storage.kv.put("used", { items: 1, length: LIMITS.boardLength });
+    });
+    expect((await bo.act({ type: "edit", gesture: "bo-writes-more", note, text: "x".repeat(200) })).boardFull).toBe(true);
+  });
+});
+
 describe("the chat", () => {
   it("reaches everyone, and newcomers see what was said", async () => {
     const room = await newRoom();
@@ -285,6 +396,8 @@ describe("a bad message", () => {
     ["not JSON", "hello"],
     ["an unknown type", '{"type":"explode"}'],
     ["a point outside the board", '{"type":"cursor","at":[-1,5]}'],
+    ["a note partly outside the board", '{"type":"add","n":1,"drawing":{"id":"note-0001","kind":"note","color":"#e5383b","at":[3000,0],"text":""}}'],
+    ["a text too long for a note", JSON.stringify({ type: "edit", n: 1, gesture: "gesture-1", note: { by: "x", id: "note-0001" }, text: "x".repeat(LIMITS.note + 1) })],
     ["a colour that isn't in the palette", JSON.stringify({ type: "add", n: 1, drawing: { ...line("x"), color: "url(evil)" } })],
     ["a second join", JSON.stringify({ type: "join", name: "Again", secret: crypto.randomUUID() })],
     ["a huge message", JSON.stringify({ type: "chat", n: 1, text: "x".repeat(LIMITS.messageLength) })],

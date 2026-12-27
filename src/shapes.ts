@@ -1,4 +1,4 @@
-import type { Drawing, Point } from "../shared/protocol";
+import { NOTE_SIZE, type Drawing, type Note, type Point } from "../shared/protocol";
 
 export function paint(context: CanvasRenderingContext2D, drawing: Drawing) {
   context.strokeStyle = drawing.color;
@@ -67,7 +67,18 @@ export function touches(drawing: Drawing, a: Point, b: Point, radius: number): b
   );
 }
 
-const boxes = new WeakMap<Drawing, [number, number, number, number]>();
+/** The same for a note, which is touched anywhere on its paper. */
+export function touchesNote({ at: [left, top] }: Note, a: Point, b: Point, radius: number): boolean {
+  const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (NOTE_SIZE / 8));
+  for (let i = 0; i <= steps; i++) {
+    const along = steps ? i / steps : 0;
+    const [x, y] = [a[0] + (b[0] - a[0]) * along, a[1] + (b[1] - a[1]) * along];
+    if (x > left - radius && x < left + NOTE_SIZE + radius && y > top - radius && y < top + NOTE_SIZE + radius) return true;
+  }
+  return false;
+}
+
+const boxes =new WeakMap<Drawing, [number, number, number, number]>();
 function box(drawing: Drawing) {
   let known = boxes.get(drawing);
   if (!known) {

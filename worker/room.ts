@@ -7,6 +7,9 @@ import {
   type ChatLine,
   type Drawing,
   type Item,
+  type Note,
+  type NoteItem,
+  type NoteRef,
   type Person,
   type ServerMessage,
 } from "../shared/protocol";
@@ -15,8 +18,14 @@ const KEEP = 24 * 60 * 60 * 1000; // an empty room is erased after 24 hours
 const REMEMBERED = 200; // people who left and would be recognised if they came back
 const PEOPLE_COLORS = ["#e11d48", "#0284c7", "#16a34a", "#c2410c", "#7c3aed", "#0f766e", "#a16207", "#be185d"];
 
+/** What someone asks to change on a note. */
+type Wish = { at: Note["at"] } | { text: string };
 /** What "undo" would undo for one person. */
-type Last = { type: "add"; seq: number } | { type: "erase"; gesture: string; seqs: number[] } | null;
+type Last =
+  | { type: "add"; seq: number }
+  | { type: "erase"; gesture: string; seqs: number[] }
+  | { type: "change"; gesture: string; seq: number; before: Wish; after: Wish }
+  | null;
 type ItemRow = { seq: number; person: string; stroke: string };
 
 /** One room. All its messages arrive here one after the other, which is what puts everyone's changes in one order.
@@ -100,6 +109,8 @@ export class Room extends DurableObject<Env> {
         return this.send({ type: "cursor", id: person!.id, at: message.at }, socket);
       case "preview":
         return this.send({ type: "preview", id: person!.id, drawing: message.drawing }, socket);
+      case "drag":
+        return this.send({ type: "drag", id: person!.id, note: message.note, at: message.at }, socket);
       default:
         return this.act(socket, person!.id, message);
     }
@@ -197,8 +208,19 @@ export class Room extends DurableObject<Env> {
         case "erase":
           next = this.erase(action.gesture, action.seqs, last);
           break;
+        case "delete":
+          next = this.erase(crypto.randomUUID(), this.find(action.note).map((note) => note.seq), last);
+          break;
+        case "move":
+        case "edit": {
+          const wish = action.type === "move" ? { at: action.at } : { text: action.text };
+          const changed = this.change(person, action.note, action.gesture, wish, last);
+          boardFull = changed === "full";
+          if (changed !== "full") next = changed;
+          break;
+        }
         case "undo":
-          this.undo(last);
+          this.undo(person, last);
           next = null;
           break;
         case "chat":
@@ -218,8 +240,9 @@ export class Room extends DurableObject<Env> {
     return { n: row.n, last: JSON.parse(row.last) as Last };
   }
 
-  private add(person: string, drawing: Drawing): number | "full" | "known" {
-    const text = JSON.stringify(drawing);
+  private add(person: string, drawing: Drawing | Note): number | "full" | "known" {
+    const added = drawing.kind === "note" ? { ...drawing, top: Date.now() } : drawing;
+    const text = JSON.stringify(added);
     const full = () => {
       const { items, length } = this.used();
       return items >= LIMITS.items || length + text.length > LIMITS.boardLength;
@@ -228,18 +251,18 @@ export class Room extends DurableObject<Env> {
     if (full()) return "full";
 
     const saved = this.ctx.storage.sql
-      .exec<{ seq: number }>(
-        "INSERT INTO items (id, person, stroke) VALUES (?, ?, ?) ON CONFLICT (person, id) DO NOTHING RETURNING seq",
+      .exec<{ seq: number; length: number }>(
+        `INSERT INTO items (id, person, stroke) VALUES (?, ?, ?) ON CONFLICT (person, id) DO NOTHING
+         RETURNING seq, length(stroke) AS length`,
         drawing.id,
         person,
         text,
       )
       .toArray()[0];
     if (!saved) return "known";
-    const used = this.used();
-    this.ctx.storage.kv.put("used", { items: used.items + 1, length: used.length + text.length });
+    this.use(1, saved.length);
     // Everyone, the author included: that's how their page learns the item's number.
-    this.send({ type: "added", items: [{ ...drawing, seq: saved.seq, by: person }] });
+    this.send({ type: "added", items: [{ ...added, seq: saved.seq, by: person } as Item] });
     return saved.seq;
   }
 
@@ -258,7 +281,41 @@ export class Room extends DurableObject<Env> {
     return { type: "erase", gesture, seqs: [...before, ...erased] };
   }
 
-  private undo(last: Last): void {
+  /** The note, unless it was erased. In a list, so that "no such note" needs no special case. */
+  private find({ by, id }: NoteRef): NoteItem[] {
+    return this.ctx.storage.sql
+      .exec<ItemRow>("SELECT seq, person, stroke FROM items WHERE person = ? AND id = ? AND gone = 0", by, id)
+      .toArray()
+      .map(toItem)
+      .filter((item) => item.kind === "note");
+  }
+
+  /** Moves a note or changes its text. The last change to arrive wins, for everyone: they all receive it from here. */
+  private change(person: string, ref: NoteRef, gesture: string, wish: Wish, last: Last): Last | "full" {
+    const [note] = this.find(ref);
+    if (!note) return last; // someone erased it in the meantime
+    if (!this.write(person, note, wish)) return "full";
+    // Going on with the same text or the same move: undo goes back to where it began, unless someone else changed the
+    // note in between, because undo must not take away what they did.
+    const goingOn = last?.type === "change" && last.gesture === gesture && last.seq === note.seq && holds(note, last.after);
+    const before = goingOn ? last.before : "at" in wish ? { at: note.at } : { text: note.text };
+    return { type: "change", gesture, seq: note.seq, before, after: wish };
+  }
+
+  private write(person: string, { seq, by, ...note }: NoteItem, wish: Wish): boolean {
+    const change = "at" in wish ? { ...wish, top: Date.now() } : wish;
+    const [before, after] = [JSON.stringify(note), JSON.stringify({ ...note, ...change })];
+    if (after.length > before.length && this.used().length + after.length - before.length > LIMITS.boardLength) return false;
+    const { sql } = this.ctx.storage;
+    const length = () => sql.exec<{ length: number }>("SELECT length(stroke) AS length FROM items WHERE seq = ?", seq).one().length;
+    const old = length();
+    sql.exec("UPDATE items SET stroke = ? WHERE seq = ?", after, seq);
+    this.use(0, length() - old);
+    this.send({ type: "changed", id: person, seq, change });
+    return true;
+  }
+
+  private undo(person: string, last: Last): void {
     if (last?.type === "add") {
       this.forget("seq = ?", last.seq);
       this.send({ type: "removed", seqs: [last.seq] });
@@ -270,6 +327,9 @@ export class Room extends DurableObject<Env> {
         )
         .toArray();
       if (rows.length > 0) this.send({ type: "added", items: rows.map(toItem) });
+    } else if (last?.type === "change") {
+      const [note] = this.items(last.seq);
+      if (note?.kind === "note" && holds(note, last.after)) this.write(person, note, last.before);
     }
   }
 
@@ -278,11 +338,12 @@ export class Room extends DurableObject<Env> {
     const rows = this.ctx.storage.sql
       .exec<{ length: number }>(`DELETE FROM items WHERE ${where} RETURNING length(stroke) AS length`, ...values)
       .toArray();
+    this.use(-rows.length, -rows.reduce((total, row) => total + row.length, 0));
+  }
+
+  private use(items: number, length: number): void {
     const used = this.used();
-    this.ctx.storage.kv.put("used", {
-      items: used.items - rows.length,
-      length: rows.reduce((total, row) => total - row.length, used.length),
-    });
+    this.ctx.storage.kv.put("used", { items: used.items + items, length: used.length + length });
   }
 
   /** The board's size, kept up to date because counting would read the whole board again for each new line. */
@@ -300,9 +361,10 @@ export class Room extends DurableObject<Env> {
 
   // --- Reading and sending ---
 
-  private items(): Item[] {
+  /** The whole board, or one item of it. */
+  private items(seq: number | null = null): Item[] {
     return this.ctx.storage.sql
-      .exec<ItemRow>("SELECT seq, person, stroke FROM items WHERE gone = 0 ORDER BY seq")
+      .exec<ItemRow>("SELECT seq, person, stroke FROM items WHERE gone = 0 AND (?1 IS NULL OR seq = ?1) ORDER BY seq", seq)
       .toArray()
       .map(toItem);
   }
@@ -331,6 +393,10 @@ export class Room extends DurableObject<Env> {
 
 const reply = (socket: WebSocket, message: ServerMessage) => socket.send(JSON.stringify(message));
 const whois = (socket: WebSocket): Person | null => socket.deserializeAttachment() as Person | null;
+
+/** Does the note still have this text, or this place? */
+const holds = (note: Note, wish: Wish) =>
+  "at" in wish ? note.at[0] === wish.at[0] && note.at[1] === wish.at[1] : note.text === wish.text;
 
 function toItem({ seq, person, stroke }: ItemRow): Item {
   // The first boards had only pen lines, saved without a `kind`.

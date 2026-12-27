@@ -385,6 +385,153 @@ input {
   color: #fff;
   font-weight: 600;
 }
+/* --- Sticky notes: over the canvas, under the cursors --- */
+.notes {
+  position: absolute;
+  inset: 0;
+  isolation: isolate; /* the notes' own z-index stays among them */
+  pointer-events: none;
+}
+.note {
+  position: absolute;
+  width: 15%; /* NOTE_SIZE / BOARD.width */
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 1px;
+  box-shadow: 0 2px 5px rgb(27 31 59 / 0.3);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+.note:active {
+  cursor: grabbing;
+}
+.notes[data-through] .note {
+  pointer-events: none; /* the eraser works on the canvas below */
+}
+.note svg {
+  display: block;
+  width: 100%;
+  fill: var(--ink);
+  white-space: pre;
+}
+.note-editor {
+  position: fixed;
+  inset: auto;
+  left: clamp(8px, var(--x), 100vw - 308px);
+  top: clamp(8px, var(--y), 100dvh - 288px);
+  width: 300px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  color: var(--ink);
+  box-shadow: 0 12px 40px rgb(27 31 59 / 0.45);
+}
+.note-editor::backdrop {
+  background: rgb(27 31 59 / 0.12);
+}
+.note-editor div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px;
+}
+.note-editor textarea {
+  flex: 1 0 100%;
+  height: 180px;
+  padding: 4px;
+  border: 0;
+  outline: 0; /* the only place to write in a window that has just opened: the caret shows it */
+  background: none;
+  font: inherit;
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: inherit;
+  resize: none;
+}
+.note-editor textarea::placeholder {
+  color: rgb(27 31 59 / 0.65);
+}
+.button.plain {
+  background: none;
+  color: inherit;
+}
+.button.plain:hover {
+  background: rgb(27 31 59 / 0.1);
+}
+.button.icon {
+  display: grid;
+  place-items: center;
+  padding-inline: 0.7em;
+}
+.button.icon svg {
+  width: 1.45em;
+  height: 1.45em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media (max-width: 899px), (max-height: 500px) {
+  /* At the top, because a phone's keyboard covers the bottom. */
+  .note-editor {
+    left: 50%;
+    top: 8px;
+    translate: -50% 0;
+    width: min(100vw - 16px, 420px);
+  }
+  .note-editor textarea {
+    height: min(180px, 30dvh);
+  }
+}
+
+/* --- The board opened twice --- */
+.side-by-side {
+  height: 100dvh;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / 1fr 1fr;
+}
+.side-by-side p {
+  grid-column: 1 / -1;
+  padding: 10px 16px;
+  background: var(--ink);
+  color: #fff;
+  text-align: center;
+}
+.side-by-side a {
+  color: inherit;
+}
+.side-by-side iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.side-by-side iframe + iframe {
+  border-left: 3px solid var(--ink);
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  .side-by-side {
+    grid-template: auto minmax(0, 1fr) minmax(0, 1fr) / 1fr;
+  }
+  .side-by-side iframe + iframe {
+    border-left: 0;
+    border-top: 3px solid var(--ink);
+  }
+}
+.link {
+  padding: 0.4em 0;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
 .board-input.erasing {
   cursor:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='10.500' fill='%23fff8' stroke='%231b1f3b' stroke-width='1.500'/%3E%3C/svg%3E")
@@ -504,8 +651,45 @@ input {
   }
 }
 
-/* A phone held sideways:the height is precious, so the tray and the people go on the sides. */
-@media (orientation: landscape) and (max-height: 500px) {
+/* A phone held upright has height to spare: the people get their own line. */
+@media (max-width: 600px) and (orientation: portrait) {
+  .top {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .top .people {
+    flex: 0 0 100%;
+  }
+}
+
+/* Half of a phone's screen (the board opened twice): only what's needed to try. */
+@media (max-width: 500px) and (max-height: 500px) {
+  .room {
+    grid-template: "stage" 1fr "tray" auto / minmax(0, 1fr);
+    gap: 4px;
+    padding: 6px;
+  }
+  .top,
+  .room .sizes,
+  .room .tools [aria-label="Rectangle"],
+  .room .tools [aria-label="Circle"],
+  .room .tools [aria-label="Arrow"] {
+    display: none;
+  }
+  .room .tray {
+    border-bottom-width: 8px;
+  }
+  .room .marker {
+    width: 32px;
+    height: 46px;
+  }
+  .room .marker::before {
+    inset-inline: 6px;
+  }
+}
+
+/* A phone held sideways: the height is precious, so the tray and the people go on the sides. */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 501px) {
   .room {
     grid-template: "tray stage top" 100% / auto minmax(0, 1fr) auto;
   }

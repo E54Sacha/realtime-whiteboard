@@ -3,13 +3,13 @@ import { useState } from "react";
 export function Home() {
   const [state, setState] = useState<"idle" | "creating" | "failed">("idle");
 
-  const create = async () => {
+  const create = async (page: "r" | "two") => {
     setState("creating");
     try {
       const response = await fetch("/api/rooms", { method: "POST" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const { id } = (await response.json()) as { id: string };
-      location.assign(`/r/${id}`);
+      location.assign(`/${page}/${id}`);
     } catch {
       setState("failed");
     }
@@ -21,11 +21,14 @@ export function Home() {
         <h1>Draw on the same board, at the same time</h1>
         <p>Create a board and send its link. Whoever opens it draws with you, without an account.</p>
         <div className="home-action">
-          <button className="button" onClick={create} disabled={state === "creating"}>
+          <button className="button" onClick={() => create("r")} disabled={state === "creating"}>
             {state === "creating" ? "Creating the board…" : "Create a board"}
           </button>
           <Scribbles />
         </div>
+        <button className="link" onClick={() => create("two")} disabled={state === "creating"}>
+          Nobody around? Open it twice, side by side
+        </button>
         <p role="status">{state === "failed" && "The board couldn’t be created. Check your connection and try again."}</p>
       </div>
       <div className="tray" aria-hidden>

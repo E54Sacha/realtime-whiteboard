@@ -1,8 +1,10 @@
-import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import { CLOSE, LIMITS, PEN_COLORS, PEN_SIZES, ROOM_ID, type Person } from "../shared/protocol";
 import { Board, type Pen, type Tool } from "./Board";
 import { Chat } from "./Chat";
+import { NoteEditor } from "./Notes";
 import { RoomClient } from "./room-client";
+import { saveImage } from "./save-image";
 
 const COLOR_NAMES = ["Black", "Red", "Blue", "Green", "Orange", "Purple"];
 const SIZE_NAMES = ["Thin", "Medium", "Thick"];
@@ -10,7 +12,7 @@ const NAME_KEY = "whiteboard-name";
 
 export function Room({ id }: { id: string }) {
   const [exists, setExists] = useState<boolean | "unknown" | null>(null);
-  const [name, setName] = useState<string | null>(null);
+  const [name, setName] = useState(nameFromPage);
 
   useEffect(() => {
     if (!ROOM_ID.test(id)) return setExists(false);
@@ -59,9 +61,15 @@ function rememberedName(): string {
   }
 }
 
+/** On the side-by-side page, each half already has its name: /r/<room id>#as=Left */
+function nameFromPage(): string | null {
+  return new URLSearchParams(location.hash.slice(1)).get("as")?.trim().slice(0, LIMITS.name) || null;
+}
+
 /** How the server recognises this tab after a cut or a reload. One per tab, so two tabs are two people. */
 function mySecret(room: string): string {
-  const key = `whiteboard-secret-${room}`;
+  // The two halves of the side-by-side page share one tab's storage, but they're two people.
+  const key = `whiteboard-secret-${room}${nameFromPage() ?? ""}`;
   try {
     const known = sessionStorage.getItem(key);
     if (known) return known;
@@ -86,6 +94,8 @@ function OpenRoom({ id, name }: { id: string; name: string }) {
 function Session({ client }: { client: RoomClient }) {
   const state = useSyncExternalStore(client.onState, () => client.state);
   const [pen, setPen] = useState<Pen>({ tool: "pen", color: PEN_COLORS[2], size: PEN_SIZES[1] });
+  const [openNote, setOpenNote] = useState<string | null>(null);
+  const closeNote = useCallback(() => setOpenNote(null), []);
   const [chatOpen, setChatOpen] = useState(false);
   const canUndo = state.status === "open" && state.canUndo;
   const lastLine = state.status === "open" ? (state.chat.at(-1)?.seq ?? 0) : 0;
@@ -98,7 +108,7 @@ function Session({ client }: { client: RoomClient }) {
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const undo = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "z";
-      if (!undo || event.target instanceof HTMLInputElement) return;
+      if (!undo || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       event.preventDefault();
       if (canUndo) client.act({ type: "undo" });
     };
@@ -118,17 +128,19 @@ function Session({ client }: { client: RoomClient }) {
           Chat
           {unread > 0 && !chatOpen && <span className="unread" aria-label={`${unread} new`}>{unread}</span>}
         </button>
+        <SaveButton client={client} />
         <ShareButton />
       </header>
       <div className="stage">
-        <Board client={client} pen={pen} people={state.people} />
+        <Board client={client} pen={pen} people={state.people} you={state.you} onOpenNote={setOpenNote} />
         <p className="turn">Turn your phone sideways for a bigger board.</p>
         <p className="status" role="status">
           {!state.online && <span>Reconnecting… You can keep drawing, it will be sent.</span>}
-          {state.online && state.boardFull && <span>The board is full: your last drawing wasn’t kept. Erase something to make room.</span>}
+          {state.online && state.boardFull && <span>The board is full: your last change wasn’t kept. Erase something to make room.</span>}
         </p>
       </div>
       <Tray pen={pen} onPen={setPen} canUndo={canUndo} onUndo={() => client.act({ type: "undo" })} />
+      {openNote && <NoteEditor key={openNote} client={client} noteId={openNote} you={state.you} onClose={closeNote} />}
       {chatOpen && (
         <Chat
           lines={state.chat}
@@ -154,15 +166,25 @@ function People({ people, you, online }: { people: Person[]; you: string; online
   );
 }
 
+function SaveButton({ client }: { client: RoomClient }) {
+  const save = () => saveImage(client).catch(() => window.alert("Your browser couldn’t make the image. Try a screenshot instead."));
+  return (
+    <button className="button quiet icon" onClick={save} title="Download the board as an image" aria-label="Download the board as an image">
+      <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10.500l5 5 5-5M5 20h14" /></svg>
+    </button>
+  );
+}
+
 function ShareButton() {
   const [label, setLabel] = useState("Copy link");
   const copy = async () => {
+    const link = location.origin + location.pathname; // without the name that the side-by-side page adds
     try {
-      await navigator.clipboard.writeText(location.href);
+      await navigator.clipboard.writeText(link);
       setLabel("Link copied");
       setTimeout(() => setLabel("Copy link"), 2000);
     } catch {
-      window.prompt("Copy this link:", location.href);
+      window.prompt("Copy this link:", link);
     }
   };
   return (
@@ -177,12 +199,13 @@ const TOOLS: { tool: Tool; name: string; icon: string }[] = [
   { tool: "rect", name: "Rectangle", icon: "M4 6h16v12H4z" },
   { tool: "ellipse", name: "Circle", icon: "M12 4a8 8 0 100 16 8 8 0 000-16z" },
   { tool: "arrow", name: "Arrow", icon: "M5 19L19 5M9 5h10v10" },
+  { tool: "note", name: "Sticky note", icon: "M5 5h14v9l-5 5H5zM19 14h-5v5" },
   { tool: "eraser", name: "Eraser", icon: "M8 20l-4-4a2 2 0 010-3l9-9a2 2 0 013 0l4 4a2 2 0 010 3l-9 9zM8.500 8.500l7 7M8 20h12" },
 ];
 
 function Tray(props: { pen: Pen; onPen: (pen: Pen) => void; canUndo: boolean; onUndo: () => void }) {
   const { pen, onPen, canUndo, onUndo } = props;
-  // Taking a marker while holding the eraser means "I want to draw".
+  // Taking a marker while holding the eraser means "I want to draw". For a note, it chooses the paper.
   const drawing = pen.tool === "eraser" ? "pen" : pen.tool;
   return (
     <div className="tray">
@@ -210,7 +233,7 @@ function Tray(props: { pen: Pen; onPen: (pen: Pen) => void; canUndo: boolean; on
       </div>
       <div className="sizes" role="group" aria-label="Line thickness">
         {PEN_SIZES.map((size, i) => (
-          <button key={size} aria-label={SIZE_NAMES[i]} aria-pressed={pen.size === size} onClick={() => onPen({ ...pen, tool: drawing, size })}>
+          <button key={size} aria-label={SIZE_NAMES[i]} aria-pressed={pen.size === size} onClick={() => onPen({ ...pen, tool: drawing === "note" ? "pen" : drawing, size })}>
             <span style={{ width: 4 + size / 2, height: 4 + size / 2, background: pen.color }} />
           </button>
         ))}

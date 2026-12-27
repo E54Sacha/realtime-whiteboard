@@ -101,9 +101,9 @@ Each day ends on something I can demo.
 
 > **Summary:** Add sticky notes, the hardest part because two people can change the same one, then use the board for real and fix what's wrong. **Result:** a board I would really use with classmates.
 
-- [ ] Sticky notes: add, move, edit, delete; test with two people changing the same note
-- [ ] Download the board as an image
-- [ ] "Open in two tabs" button
+- [x] Sticky notes: add, move, edit, delete; test with two people changing the same note
+- [x] Download the board as an image
+- [x] "Open in two tabs" button. Built as one page with the board twice, side by side: with two tabs, you never see both at once
 - [ ] Me: use it for 10 minutes with someone, or on two devices, and write down what's annoying
 - [ ] Fixes and upgrades found by using it for real, added here as I find them
 - **Demo at the end of the day:** a real brainstorm on it, from two devices.
