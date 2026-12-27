@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import { CLOSE, LIMITS, PEN_COLORS, PEN_SIZES, ROOM_ID, type Person } from "../shared/protocol";
-import { Board, type Pen } from "./Board";
+import { Board, type Pen, type Tool } from "./Board";
+import { Chat } from "./Chat";
 import { RoomClient } from "./room-client";
 
 const COLOR_NAMES = ["Black", "Red", "Blue", "Green", "Orange", "Purple"];
@@ -20,13 +21,7 @@ export function Room({ id }: { id: string }) {
   }, [id]);
 
   if (exists === null) return <main className="notice" aria-busy="true" />;
-  if (exists === false) {
-    return (
-      <Notice title="This board doesn’t exist" text="Its link is incomplete, or everyone left more than 24 hours ago and it was erased.">
-        <a className="button" href="/">Create a new board</a>
-      </Notice>
-    );
-  }
+  if (exists === false) return <Gone />;
   if (exists === "unknown") return <Reload title="The board can’t be reached" text="Check your internet connection, then try again." />;
   if (name === null) return <NameForm onName={setName} />;
   return <OpenRoom id={id} name={name} />;
@@ -64,10 +59,24 @@ function rememberedName(): string {
   }
 }
 
+/** How the server recognises this tab after a cut or a reload. One per tab, so two tabs are two people. */
+function mySecret(room: string): string {
+  const key = `whiteboard-secret-${room}`;
+  try {
+    const known = sessionStorage.getItem(key);
+    if (known) return known;
+    const secret = crypto.randomUUID();
+    sessionStorage.setItem(key, secret);
+    return secret;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
 function OpenRoom({ id, name }: { id: string; name: string }) {
   const [client, setClient] = useState<RoomClient | null>(null);
   useEffect(() => {
-    const created = new RoomClient(id, name);
+    const created = new RoomClient(id, name, mySecret(id));
     setClient(created);
     return () => created.close();
   }, [id, name]);
@@ -76,28 +85,65 @@ function OpenRoom({ id, name }: { id: string; name: string }) {
 
 function Session({ client }: { client: RoomClient }) {
   const state = useSyncExternalStore(client.onState, () => client.state);
-  const [pen, setPen] = useState<Pen>({ color: PEN_COLORS[2], size: PEN_SIZES[1] });
+  const [pen, setPen] = useState<Pen>({ tool: "pen", color: PEN_COLORS[2], size: PEN_SIZES[1] });
+  const [chatOpen, setChatOpen] = useState(false);
+  const canUndo = state.status === "open" && state.canUndo;
+  const lastLine = state.status === "open" ? (state.chat.at(-1)?.seq ?? 0) : 0;
+  const [read, setRead] = useState<number | null>(null); // the last chat line I've seen; null: not connected yet
+
+  useEffect(() => {
+    if (state.status === "open" && (chatOpen || read === null)) setRead(lastLine);
+  }, [state.status, chatOpen, read, lastLine]);
+
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      const undo = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "z";
+      if (!undo || event.target instanceof HTMLInputElement) return;
+      event.preventDefault();
+      if (canUndo) client.act({ type: "undo" });
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [client, canUndo]);
 
   if (state.status === "connecting") return <main className="notice" aria-busy="true"><p>Opening the board…</p></main>;
   if (state.status === "closed") return <Closed code={state.code} />;
+
+  const unread = state.chat.filter((line) => line.seq > (read ?? lastLine) && line.by !== state.you).length;
   return (
-    <main className="room">
+    <main className="room" data-chat={chatOpen || undefined}>
       <header className="top">
-        <People people={state.people} you={state.you} />
+        <People people={state.people} you={state.you} online={state.online} />
+        <button className="button quiet" onClick={() => setChatOpen(!chatOpen)} aria-expanded={chatOpen}>
+          Chat
+          {unread > 0 && !chatOpen && <span className="unread" aria-label={`${unread} new`}>{unread}</span>}
+        </button>
         <ShareButton />
       </header>
       <div className="stage">
         <Board client={client} pen={pen} people={state.people} />
         <p className="turn">Turn your phone sideways for a bigger board.</p>
+        <p className="status" role="status">
+          {!state.online && <span>Reconnecting… You can keep drawing, it will be sent.</span>}
+          {state.online && state.boardFull && <span>The board is full: your last drawing wasn’t kept. Erase something to make room.</span>}
+        </p>
       </div>
-      <Tray pen={pen} onPen={setPen} />
+      <Tray pen={pen} onPen={setPen} canUndo={canUndo} onUndo={() => client.act({ type: "undo" })} />
+      {chatOpen && (
+        <Chat
+          lines={state.chat}
+          sending={state.sending}
+          onSend={(text) => client.act({ type: "chat", text })}
+          onClose={() => setChatOpen(false)}
+        />
+      )}
     </main>
   );
 }
 
-function People({ people, you }: { people: Person[]; you: string }) {
+function People({ people, you, online }: { people: Person[]; you: string; online: boolean }) {
   return (
-    <ul className="people" aria-label="People on the board">
+    <ul className="people" aria-label="People on the board" data-offline={!online || undefined}>
       {people.map((person) => (
         <li key={person.id} style={{ background: person.color }}>
           {person.name}
@@ -126,9 +172,30 @@ function ShareButton() {
   );
 }
 
-function Tray({ pen, onPen }: { pen: Pen; onPen: (pen: Pen) => void }) {
+const TOOLS: { tool: Tool; name: string; icon: string }[] = [
+  { tool: "pen", name: "Pen", icon: "M4 17c3-11 6-11 7-5s4 5 9-5" },
+  { tool: "rect", name: "Rectangle", icon: "M4 6h16v12H4z" },
+  { tool: "ellipse", name: "Circle", icon: "M12 4a8 8 0 100 16 8 8 0 000-16z" },
+  { tool: "arrow", name: "Arrow", icon: "M5 19L19 5M9 5h10v10" },
+  { tool: "eraser", name: "Eraser", icon: "M8 20l-4-4a2 2 0 010-3l9-9a2 2 0 013 0l4 4a2 2 0 010 3l-9 9zM8.500 8.500l7 7M8 20h12" },
+];
+
+function Tray(props: { pen: Pen; onPen: (pen: Pen) => void; canUndo: boolean; onUndo: () => void }) {
+  const { pen, onPen, canUndo, onUndo } = props;
+  // Taking a marker while holding the eraser means "I want to draw".
+  const drawing = pen.tool === "eraser" ? "pen" : pen.tool;
   return (
     <div className="tray">
+      <div className="tools" role="group" aria-label="Tool">
+        {TOOLS.map(({ tool, name, icon }) => (
+          <button key={tool} title={name} aria-label={name} aria-pressed={pen.tool === tool} onClick={() => onPen({ ...pen, tool })}>
+            <svg viewBox="0 0 24 24"><path d={icon} /></svg>
+          </button>
+        ))}
+        <button title="Undo my last action" aria-label="Undo my last action" disabled={!canUndo} onClick={onUndo}>
+          <svg viewBox="0 0 24 24"><path d="M8 4L4 8l4 4M4 8h10a6 6 0 010 12H8" /></svg>
+        </button>
+      </div>
       <div className="markers" role="group" aria-label="Colour">
         {PEN_COLORS.map((color, i) => (
           <button
@@ -137,13 +204,13 @@ function Tray({ pen, onPen }: { pen: Pen; onPen: (pen: Pen) => void }) {
             style={{ color }}
             aria-label={COLOR_NAMES[i]}
             aria-pressed={pen.color === color}
-            onClick={() => onPen({ ...pen, color })}
+            onClick={() => onPen({ ...pen, tool: drawing, color })}
           />
         ))}
       </div>
       <div className="sizes" role="group" aria-label="Line thickness">
         {PEN_SIZES.map((size, i) => (
-          <button key={size} aria-label={SIZE_NAMES[i]} aria-pressed={pen.size === size} onClick={() => onPen({ ...pen, size })}>
+          <button key={size} aria-label={SIZE_NAMES[i]} aria-pressed={pen.size === size} onClick={() => onPen({ ...pen, tool: drawing, size })}>
             <span style={{ width: 4 + size / 2, height: 4 + size / 2, background: pen.color }} />
           </button>
         ))}
@@ -156,14 +223,22 @@ function Closed({ code }: { code: number }) {
   if (code === CLOSE.roomFull) {
     return <Reload title="This board is full" text={`${LIMITS.people} people are already drawing on it. Try again when someone leaves.`} />;
   }
-  if (code === CLOSE.boardFull) {
-    return (
-      <Notice title="This board has no room left" text={`It holds ${LIMITS.items.toLocaleString("en")} lines. Start a new one to keep drawing.`}>
-        <a className="button" href="/">Create a new board</a>
-      </Notice>
-    );
+  if (code === CLOSE.roomGone) return <Gone />;
+  if (code === CLOSE.replaced) {
+    return <Reload title="This board is open in another tab" text="Continue there, or reload to use it here." />;
   }
-  return <Reload title="Connection lost" text="Your finished lines are saved on the board. Reload to come back to it." />;
+  if (code === CLOSE.tooFast) {
+    return <Reload title="Disconnected" text="This page sent too many messages at once. What was already on the board is saved." />;
+  }
+  return <Reload title="This page is out of date" text="The site has probably been updated. Reload to come back to the board: it’s saved." />;
+}
+
+function Gone() {
+  return (
+    <Notice title="This board doesn’t exist" text="Its link is incomplete, or everyone left more than 24 hours ago and it was erased.">
+      <a className="button" href="/">Create a new board</a>
+    </Notice>
+  );
 }
 
 function Reload(props: { title: string; text: string }) {

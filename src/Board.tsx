@@ -1,13 +1,16 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { BOARD, LIMITS, SEND_EVERY, type Person, type Point, type Stroke } from "../shared/protocol";
+import { BOARD, LIMITS, SEND_EVERY, type Drawing, type Person, type Point } from "../shared/protocol";
 import type { RoomClient } from "./room-client";
+import { paint, touches } from "./shapes";
 
-export type Pen = Pick<Stroke, "color" | "size">;
+export type Tool = Drawing["kind"] | "eraser";
+export type Pen = { tool: Tool } & Pick<Drawing, "color" | "size">;
 
 /** Points closer than this (in board units) add nothing you can see. */
 const MIN_STEP = 3;
+const ERASER = 11; // radius in screen pixels: the same under a finger on a small screen
 
-/** Two canvases on top of each other: finished items below, lines being drawn above.
+/** Two canvases on top of each other: finished items below, what's being drawn above.
  *  So a moving line only redraws itself, not the thousands of items under it. */
 export function Board({ client, pen, people }: { client: RoomClient; pen: Pen; people: Person[] }) {
   const finished = useRef<HTMLCanvasElement>(null);
@@ -22,7 +25,11 @@ export function Board({ client, pen, people }: { client: RoomClient; pen: Pen; p
   return (
     <div className="board">
       <canvas ref={finished} />
-      <canvas ref={moving} className="board-input" aria-label="Whiteboard. Draw with a mouse, a finger or a pen." />
+      <canvas
+        ref={moving}
+        className={pen.tool === "eraser" ? "board-input erasing" : "board-input"}
+        aria-label="Whiteboard. Draw with a mouse, a finger or a pen."
+      />
       <Cursors client={client} people={people} />
     </div>
   );
@@ -59,23 +66,26 @@ function connect(
   const below = finished.getContext("2d")!;
   const above = moving.getContext("2d")!;
 
-  // --- Drawing ---
-  let drawn = 0; // how many of client.items are already on the canvas below
+  // --- Painting ---
   let items = client.items;
+  let hidden = client.hidden;
+  let painted = 0; // how many of the items are already on the canvas below
   let frame = 0;
 
   const repaint = () => {
     frame = 0;
-    if (items !== client.items) {
-      items = client.items; // a new list: start again
+    if (items !== client.items || hidden !== client.hidden) {
+      items = client.items; // something disappeared or came back: start again
+      hidden = client.hidden;
       clear(below);
-      drawn = 0;
+      painted = 0;
     }
-    while (drawn < items.length) paint(below, items[drawn++]!);
-
+    for (; painted < items.length; painted++) {
+      if (!client.hidden.has(items[painted]!.seq)) paint(below, items[painted]!);
+    }
     clear(above);
-    for (const stroke of client.pending.values()) paint(above, stroke);
-    for (const stroke of client.live.values()) paint(above, stroke);
+    for (const drawing of client.pending) paint(above, drawing);
+    for (const drawing of client.live.values()) paint(above, drawing);
     if (mine) paint(above, mine);
   };
   const schedule = () => {
@@ -89,17 +99,18 @@ function connect(
       canvas.height = Math.round(canvas.clientHeight * scale);
       canvas.getContext("2d")!.setTransform(canvas.width / BOARD.width, 0, 0, canvas.height / BOARD.height, 0, 0);
     }
-    drawn = 0;
+    painted = 0;
     cancelAnimationFrame(frame);
     repaint(); // now rather than at the next frame, or the board blinks
   });
 
   // --- The pointer ---
-  let mine: Stroke | null = null;
-  let pointer: number | null = null; // the finger or mouse that is drawing; the others are ignored
-  let sent = 0; // how many points of my line the others already have
+  let pointer: number | null = null; // the finger or mouse in use; the others are ignored
+  let mine: Drawing | null = null;
+  let sent = 0; // how much of my drawing the others already have
+  let erasing: { gesture: string; at: Point; seqs: number[] } | null = null;
   let cursor: Point | null = null;
-  let cursorChanged = false;
+  let changed = false; // since the last message about my cursor or my shape
 
   const position = (event: PointerEvent): Point => {
     const box = moving.getBoundingClientRect();
@@ -109,14 +120,58 @@ function connect(
       scale(event.clientY - box.top, box.height, BOARD.height),
     ];
   };
+  const far = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= MIN_STEP;
 
   const start = (at: Point) => {
-    mine = { id: crypto.randomUUID(), ...pen.current, points: [at] };
+    const { tool, color, size } = pen.current;
+    const id = crypto.randomUUID();
     sent = 0;
+    if (tool === "eraser") {
+      erasing = { gesture: id, at, seqs: [] };
+      eraseTo(at);
+    } else if (tool === "pen") mine = { id, kind: tool, color, size, points: [at] };
+    else mine = { id, kind: tool, color, size, from: at, to: at };
   };
+
+  const continueTo = (at: Point) => {
+    if (erasing) return eraseTo(at);
+    if (mine?.kind === "pen") {
+      const last = mine.points.at(-1)!;
+      if (!far(at, last)) return;
+      if (mine.points.length === LIMITS.points) {
+        finish();
+        start(last); // a very long line continues as a second item
+      }
+      (mine as Extract<Drawing, { kind: "pen" }>).points.push(at);
+    } else if (mine) {
+      mine.to = at;
+      changed = true;
+    }
+  };
+
+  const eraseTo = (at: Point) => {
+    const radius = (ERASER / moving.clientWidth) * BOARD.width;
+    for (const item of client.items) {
+      if (client.hidden.has(item.seq) || erasing!.seqs.includes(item.seq)) continue;
+      if (touches(item, erasing!.at, at, radius)) erasing!.seqs.push(item.seq);
+    }
+    erasing!.at = at;
+    cursor = at;
+    changed = true;
+    sendErased();
+  };
+  // Nothing to group when the eraser touches one item at a time; a long list is cut into several messages.
+  const sendErased = () => {
+    while (erasing?.seqs.length) {
+      client.act({ type: "erase", gesture: erasing.gesture, seqs: erasing.seqs.splice(0, LIMITS.erase) });
+    }
+  };
+
   const finish = () => {
-    if (mine) client.add(mine);
+    // A click with a shape tool draws nothing.
+    if (mine && (mine.kind === "pen" || far(mine.from, mine.to))) client.act({ type: "add", drawing: mine });
     mine = null;
+    erasing = null;
   };
 
   const down = (event: PointerEvent) => {
@@ -130,47 +185,38 @@ function connect(
   const move = (event: PointerEvent) => {
     if (pointer === null) {
       cursor = position(event);
-      cursorChanged = true;
-      return;
+      changed = true;
+    } else if (event.pointerId === pointer) {
+      // The browser groups fast moves into one event; the details keep curves round.
+      const details = event.getCoalescedEvents?.() ?? [];
+      for (const detail of details.length ? details : [event]) continueTo(position(detail));
+      schedule();
     }
-    if (event.pointerId !== pointer || !mine) return;
-    // The browser groups fast moves into one event; the details keep curves round.
-    const details = event.getCoalescedEvents?.() ?? [];
-    for (const detail of details.length ? details : [event]) {
-      const at = position(detail);
-      const last: Point = mine.points.at(-1)!;
-      if (Math.hypot(at[0] - last[0], at[1] - last[1]) < MIN_STEP) continue;
-      if (mine.points.length === LIMITS.points) {
-        finish();
-        start(last); // a very long line continues as a second item
-      }
-      mine.points.push(at);
-    }
-    schedule();
   };
 
   const up = (event: PointerEvent) => {
     if (event.pointerId !== pointer) return;
     pointer = null;
     finish();
+    schedule();
     if (event.pointerType === "touch") leave(); // a finger that was lifted isn't anywhere
   };
 
   const leave = () => {
     if (pointer !== null) return;
     cursor = null;
-    cursorChanged = true;
+    changed = true;
   };
 
   // One message at most per tick, whatever the mouse's speed.
   const timer = setInterval(() => {
-    if (mine) {
+    if (mine?.kind === "pen") {
       if (sent === mine.points.length) return;
-      client.send({ type: "preview", stroke: { ...mine, points: mine.points.slice(sent) } });
+      client.sendLive({ type: "preview", drawing: { ...mine, points: mine.points.slice(sent) } });
       sent = mine.points.length;
-    } else if (cursorChanged) {
-      client.send({ type: "cursor", at: cursor });
-      cursorChanged = false;
+    } else if (changed) {
+      client.sendLive(mine ? { type: "preview", drawing: mine } : { type: "cursor", at: cursor });
+      changed = false;
     }
   }, SEND_EVERY);
 
@@ -197,22 +243,4 @@ function connect(
 
 function clear(context: CanvasRenderingContext2D) {
   context.clearRect(0, 0, BOARD.width, BOARD.height);
-}
-
-function paint(context: CanvasRenderingContext2D, { color, size, points }: Stroke) {
-  const first = points[0]!;
-  context.strokeStyle = color;
-  context.lineWidth = size;
-  context.lineCap = "round";
-  context.lineJoin = "round";
-  context.beginPath();
-  context.moveTo(...first);
-  // Each point bends the line towards the middle of the next segment, which hides the corners.
-  for (let i = 1; i < points.length - 1; i++) {
-    const [x, y] = points[i]!;
-    const [nextX, nextY] = points[i + 1]!;
-    context.quadraticCurveTo(x, y, (x + nextX) / 2, (y + nextY) / 2);
-  }
-  context.lineTo(...points.at(-1)!); // with a single point, this makes a dot
-  context.stroke();
 }

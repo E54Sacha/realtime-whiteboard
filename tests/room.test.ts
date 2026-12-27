@@ -1,20 +1,28 @@
-import { evictDurableObject, runDurableObjectAlarm } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { CLOSE, LIMITS, type ClientMessage, type ServerMessage, type Stroke } from "../shared/protocol";
+import { CLOSE, LIMITS, type Action, type ClientMessage, type Drawing, type ServerMessage } from "../shared/protocol";
 
 const SITE = "https://board.example";
 
+const createRoom = (ip: string = crypto.randomUUID()) =>
+  exports.default.fetch(`${SITE}/api/rooms`, { method: "POST", headers: { "CF-Connecting-IP": ip } });
+
 async function newRoom(): Promise<string> {
-  const response = await exports.default.fetch(`${SITE}/api/rooms`, { method: "POST" });
+  const response = await createRoom();
   expect(response.status).toBe(201);
   return ((await response.json()) as { id: string }).id;
 }
+
+type Welcome = Extract<ServerMessage, { type: "welcome" }>;
+type WithoutN<T> = T extends unknown ? Omit<T, "n"> : never;
 
 /** A visitor: a real WebSocket, and the messages it has received. */
 class Visitor {
   received: ServerMessage[] = [];
   closed: number | null = null;
+  welcome!: Welcome;
+  n = 0;
 
   private constructor(private socket: WebSocket) {
     socket.accept();
@@ -27,15 +35,18 @@ class Visitor {
   }
 
   static async open(room: string): Promise<Visitor> {
-    const response = await exports.default.fetch(`${SITE}/api/rooms/${room}`, { headers: { Upgrade: "websocket" } });
+    const response = await exports.default.fetch(`${SITE}/api/rooms/${room}`, {
+      headers: { Upgrade: "websocket", "CF-Connecting-IP": crypto.randomUUID() },
+    });
     expect(response.status).toBe(101);
     return new Visitor(response.webSocket!);
   }
 
-  static async join(room: string, name: string): Promise<Visitor> {
+  static async join(room: string, name: string, secret: string = crypto.randomUUID()): Promise<Visitor> {
     const visitor = await Visitor.open(room);
-    visitor.send({ type: "join", name });
-    await visitor.next("welcome");
+    visitor.send({ type: "join", name, secret });
+    visitor.welcome = await visitor.next("welcome");
+    visitor.n = visitor.welcome.n;
     return visitor;
   }
 
@@ -49,6 +60,20 @@ class Visitor {
     this.socket.close(1000, "bye");
   }
 
+  /** Sends an action and waits until the server has handled it. */
+  async act(action: WithoutN<Action>) {
+    const n = ++this.n;
+    this.send({ ...action, n } as Action);
+    const ack = await this.next("ack");
+    expect(ack.n).toBe(n);
+    return ack;
+  }
+  async draw(name: string): Promise<number> {
+    await this.act({ type: "add", drawing: line(name) });
+    const mine = this.received.findLast((m) => m.type === "added")!;
+    return mine.items[0]!.seq;
+  }
+
   /** The first message of this type, waiting for it if needed; it's then removed from the list. */
   async next<T extends ServerMessage["type"]>(type: T): Promise<Extract<ServerMessage, { type: T }>> {
     await expect.poll(() => this.received.some((m) => m.type === type), { message: `waiting for "${type}"` }).toBe(true);
@@ -57,116 +82,201 @@ class Visitor {
   }
 }
 
-const stroke = (id: string): Stroke => ({ id: `stroke-${id}`, color: "#2563eb", size: 14, points: [[10, 20], [30, 40]] });
+const line = (name: string): Drawing => ({
+  id: `drawing-${name}`,
+  kind: "pen",
+  color: "#2563eb",
+  size: 14,
+  points: [[10, 20], [30, 40]],
+});
+
+/** What a newcomer would see. */
+async function board(room: string): Promise<string[]> {
+  const visitor = await Visitor.join(room, "Newcomer");
+  visitor.leave();
+  return visitor.welcome.items.map((item) => item.id.replace("drawing-", ""));
+}
 
 describe("a room", () => {
   it("introduces people to each other", async () => {
     const room = await newRoom();
     const ana = await Visitor.join(room, "Ana");
-    const bo = await Visitor.open(room);
-    bo.send({ type: "join", name: "  Bo " });
+    const { people, you } = (await Visitor.join(room, "  Bo ")).welcome;
+    expect(people.map((p) => p.name)).toEqual(["Ana", "Bo"]);
+    expect(people[0]!.color).not.toBe(people[1]!.color);
+    expect((await ana.next("joined")).person).toEqual(people[1]);
+    expect(people[1]!.id).toBe(you);
+  });
 
-    const welcome = await bo.next("welcome");
-    expect(welcome.people.map((p) => p.name)).toEqual(["Ana", "Bo"]);
-    const { person } = await ana.next("joined");
-    expect(person).toEqual(welcome.people[1]);
-    expect(person.id).toBe(welcome.you);
-    expect(welcome.people[0]!.color).not.toBe(welcome.people[1]!.color);
-
+  it("says when someone leaves", async () => {
+    const room = await newRoom();
+    const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
     bo.leave();
-    expect((await ana.next("left")).id).toBe(person.id);
+    expect((await ana.next("left")).id).toBe(bo.welcome.you);
   });
 
   it("gives everyone the same items in the same order", async () => {
     const room = await newRoom();
     const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
-    ana.send({ type: "add", stroke: stroke("ana") });
-    bo.send({ type: "add", stroke: stroke("bo") });
+    ana.send({ type: "add", n: 1, drawing: line("ana") });
+    bo.send({ type: "add", n: 1, drawing: { id: "drawing-bo", kind: "arrow", color: "#e5383b", size: 6, from: [0, 0], to: [9, 9] } });
 
-    const seenBy = async (v: Visitor) => [(await v.next("added")).item, (await v.next("added")).item];
+    const seenBy = async (v: Visitor) => [...(await v.next("added")).items, ...(await v.next("added")).items];
     const [a, b] = [await seenBy(ana), await seenBy(bo)];
     expect(a).toEqual(b);
     expect(a[0]!.seq).toBeLessThan(a[1]!.seq);
-
-    const late = await Visitor.open(room);
-    late.send({ type: "join", name: "Late" });
-    expect((await late.next("welcome")).items).toEqual(a);
+    expect((await Visitor.join(room, "Late")).welcome.items).toEqual(a);
   });
 
-  it("shows cursors and unfinished lines to the others only, and doesn't save them", async () => {
+  it("shows cursors and unfinished drawings to the others only, and doesn't save them", async () => {
     const room = await newRoom();
     const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
     ana.send({ type: "cursor", at: [5, 6] });
-    ana.send({ type: "preview", stroke: stroke("live") });
+    ana.send({ type: "preview", drawing: line("live") });
     expect((await bo.next("cursor")).at).toEqual([5, 6]);
-    expect((await bo.next("preview")).stroke).toEqual(stroke("live"));
+    expect((await bo.next("preview")).drawing).toEqual(line("live"));
     expect(ana.received.map((m) => m.type)).toEqual(["joined"]);
-
-    const late = await Visitor.open(room);
-    late.send({ type: "join", name: "Late" });
-    expect((await late.next("welcome")).items).toEqual([]);
-  });
-
-  it("saves an item once, even if it's sent twice", async () => {
-    const room = await newRoom();
-    const ana = await Visitor.join(room, "Ana");
-    ana.send({ type: "add", stroke: stroke("same") });
-    ana.send({ type: "add", stroke: stroke("same") });
-    ana.send({ type: "add", stroke: stroke("other") });
-    expect((await ana.next("added")).item.id).toBe("stroke-same");
-    expect((await ana.next("added")).item.id).toBe("stroke-other");
+    expect(await board(room)).toEqual([]);
   });
 
   it("remembers the board and the people after it was removed from memory", async () => {
     const room = await newRoom();
     const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
-    ana.send({ type: "add", stroke: stroke("before") });
-    await bo.next("added");
-
+    await ana.draw("before");
     await evictDurableObject(env.ROOMS.getByName(room)); // the connections stay open
+    await bo.draw("after");
 
-    bo.send({ type: "add", stroke: stroke("after") });
-    await ana.next("added"); // "before"
-    expect((await ana.next("added")).item.id).toBe("stroke-after");
-    const late = await Visitor.open(room);
-    late.send({ type: "join", name: "Late" });
-    const welcome = await late.next("welcome");
-    expect(welcome.items.map((i) => i.id)).toEqual(["stroke-before", "stroke-after"]);
+    const { welcome } = await Visitor.join(room, "Late");
+    expect(welcome.items.map((i) => i.id)).toEqual(["drawing-before", "drawing-after"]);
     expect(welcome.people.map((p) => p.name).sort()).toEqual(["Ana", "Bo", "Late"]);
+    await ana.act({ type: "undo" });
+    expect(await board(room)).toEqual(["after"]);
   });
 
   it("doesn't let someone block another person's line by copying its id", async () => {
     const room = await newRoom();
     const [ana, eve] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Eve")];
-    ana.send({ type: "preview", stroke: stroke("ana") });
-    const { id } = (await eve.next("preview")).stroke;
-    eve.send({ type: "add", stroke: { ...stroke("eve"), id } });
-    const first = (await ana.next("added")).item;
-    ana.send({ type: "add", stroke: stroke("ana") });
-    const second = (await ana.next("added")).item;
-    expect(second.id).toBe(id);
-    expect(second.by).not.toBe(first.by);
+    await eve.draw("same");
+    await ana.draw("same");
+    expect(await board(room)).toEqual(["same", "same"]);
   });
-
-  it("refuses more lines when the board is too heavy, and still opens", async () => {
-    const room = await newRoom();
-    const ana = await Visitor.join(room, "Ana");
-    const points = Array.from({ length: LIMITS.points }, (_, i): [number, number] => [1000 + i, 1000]);
-    const enough = Math.ceil(LIMITS.boardLength / JSON.stringify(points).length);
-    for (let i = 0; i < enough; i++) ana.send({ type: "add", stroke: { ...stroke(`big-${i}`), points } });
-    await expect.poll(() => ana.closed, { timeout: 10_000 }).toBe(CLOSE.boardFull);
-
-    const late = await Visitor.join(room, "Late");
-    late.send({ type: "cursor", at: [1, 1] });
-    expect(late.closed).toBe(null);
-  }, 20_000);
 
   it("is full at some point", async () => {
     const room = await newRoom();
     for (let i = 0; i < LIMITS.people; i++) await Visitor.join(room, `Person ${i}`);
     const extra = await Visitor.open(room);
-    extra.send({ type: "join", name: "One too many" });
+    extra.send({ type: "join", name: "One too many", secret: crypto.randomUUID() });
     await expect.poll(() => extra.closed).toBe(CLOSE.roomFull);
+  });
+});
+
+describe("the eraser and undo", () => {
+  it("anyone can erase anything, and only the person who erased can bring it back, in its old place", async () => {
+    const room = await newRoom();
+    const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
+    const [one, two] = [await ana.draw("1"), await ana.draw("2")];
+    await bo.draw("3");
+    // Two messages of one gesture.
+    await bo.act({ type: "erase", gesture: "gesture-1", seqs: [one] });
+    await bo.act({ type: "erase", gesture: "gesture-1", seqs: [two] });
+    expect(await board(room)).toEqual(["3"]);
+
+    await bo.act({ type: "undo" });
+    expect(await board(room)).toEqual(["1", "2", "3"]);
+  });
+
+  it("undoes my last action even if someone else acted since, and never theirs", async () => {
+    const room = await newRoom();
+    const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
+    await ana.draw("ana1");
+    await ana.draw("ana2");
+    await bo.draw("bo");
+    await ana.act({ type: "undo" });
+    expect(await board(room)).toEqual(["ana1", "bo"]);
+    await ana.act({ type: "undo" }); // one step only
+    expect(await board(room)).toEqual(["ana1", "bo"]);
+  });
+
+  it("survives two people erasing the same thing", async () => {
+    const room = await newRoom();
+    const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
+    const seq = await ana.draw("target");
+    await ana.act({ type: "erase", gesture: "gesture-a", seqs: [seq] });
+    await bo.act({ type: "erase", gesture: "gesture-b", seqs: [seq] });
+    await bo.act({ type: "undo" }); // Bo erased nothing: there's nothing to bring back
+    expect(await board(room)).toEqual([]);
+    await ana.act({ type: "undo" });
+    expect(await board(room)).toEqual(["target"]);
+  });
+
+  it("says when the board is full, and erasing makes room again", async () => {
+    const room = await newRoom();
+    const ana = await Visitor.join(room, "Ana");
+    const seq = await ana.draw("old");
+    await runInDurableObject(env.ROOMS.getByName(room), (_, { storage }) => {
+      storage.kv.put("used", { items: LIMITS.items, length: 1000 });
+    });
+    expect((await ana.act({ type: "add", drawing: line("refused") })).boardFull).toBe(true);
+    await ana.act({ type: "erase", gesture: "gesture-1", seqs: [seq] });
+    expect((await ana.act({ type: "add", drawing: line("fits") })).boardFull).toBe(undefined);
+    expect(await board(room)).toEqual(["fits"]);
+  });
+});
+
+describe("the chat", () => {
+  it("reaches everyone, and newcomers see what was said", async () => {
+    const room = await newRoom();
+    const [ana, bo] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bo")];
+    await ana.act({ type: "chat", text: " hello <b>all</b> " });
+    const { line } = await bo.next("chat");
+    expect(line).toMatchObject({ name: "Ana", text: "hello <b>all</b>", by: ana.welcome.you });
+    expect((await Visitor.join(room, "Late")).welcome.chat).toEqual([line]);
+  });
+});
+
+describe("someone who comes back after a cut", () => {
+  it("is the same person, replaces their old connection, and can still undo", async () => {
+    const room = await newRoom();
+    const secret = crypto.randomUUID();
+    const bo = await Visitor.join(room, "Bo");
+    const before = await Visitor.join(room, "Ana", secret);
+    await before.draw("mine");
+    const after = await Visitor.join(room, "Ana", secret); // the old connection wasn't closed
+
+    await expect.poll(() => before.closed).toBe(CLOSE.replaced);
+    expect(after.welcome).toMatchObject({ you: before.welcome.you, n: 1, canUndo: true });
+    expect(after.welcome.people).toHaveLength(2);
+    await after.act({ type: "undo" });
+    expect(bo.received.map((m) => m.type)).not.toContain("left");
+    expect(await board(room)).toEqual([]);
+  });
+
+  it("can send everything again without anything happening twice", async () => {
+    const room = await newRoom();
+    const secret = crypto.randomUUID();
+    const before = await Visitor.join(room, "Ana", secret);
+    await before.act({ type: "chat", text: "once" });
+    await before.draw("kept");
+    await before.draw("undone");
+    await before.act({ type: "undo" });
+
+    // The answers got lost: the page sends its last three actions again, then a new one.
+    const after = await Visitor.join(room, "Ana", secret);
+    after.send({ type: "chat", n: 1, text: "once" });
+    after.send({ type: "add", n: 3, drawing: line("undone") });
+    after.send({ type: "undo", n: 4 });
+    after.send({ type: "chat", n: 5, text: "new" });
+    for (const n of [1, 3, 4, 5]) expect((await after.next("ack")).n).toBe(n);
+
+    expect(await board(room)).toEqual(["kept"]);
+    expect((await Visitor.join(room, "Late")).welcome.chat.map((c) => c.text)).toEqual(["once", "new"]);
+  });
+
+  it("isn't someone who only knows their public id", async () => {
+    const room = await newRoom();
+    const ana = await Visitor.join(room, "Ana");
+    const eve = await Visitor.join(room, "Ana", ana.welcome.you);
+    expect(eve.welcome.you).not.toBe(ana.welcome.you);
   });
 });
 
@@ -175,23 +285,53 @@ describe("a bad message", () => {
     ["not JSON", "hello"],
     ["an unknown type", '{"type":"explode"}'],
     ["a point outside the board", '{"type":"cursor","at":[-1,5]}'],
-    ["a colour that isn't in the palette", JSON.stringify({ type: "add", stroke: { ...stroke("x"), color: "url(evil)" } })],
-    ["a second join", '{"type":"join","name":"Again"}'],
-    ["a huge message", JSON.stringify({ type: "join", name: "x".repeat(LIMITS.messageLength) })],
+    ["a colour that isn't in the palette", JSON.stringify({ type: "add", n: 1, drawing: { ...line("x"), color: "url(evil)" } })],
+    ["a second join", JSON.stringify({ type: "join", name: "Again", secret: crypto.randomUUID() })],
+    ["a huge message", JSON.stringify({ type: "chat", n: 1, text: "x".repeat(LIMITS.messageLength) })],
   ])("%s: disconnects its sender and nobody else", async (_, text) => {
     const room = await newRoom();
     const [ana, bad] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Bad")];
     bad.sendRaw(text);
     await expect.poll(() => bad.closed).toBe(CLOSE.badMessage);
     await ana.next("left");
-    ana.send({ type: "add", stroke: stroke("fine") });
-    expect((await ana.next("added")).item.id).toBe("stroke-fine");
+    await ana.draw("fine");
+    expect(await board(room)).toEqual(["fine"]);
   });
 
   it("from someone who hasn't joined is refused", async () => {
     const stranger = await Visitor.open(await newRoom());
-    stranger.send({ type: "add", stroke: stroke("ghost") });
+    stranger.send({ type: "add", n: 1, drawing: line("ghost") });
     await expect.poll(() => stranger.closed).toBe(CLOSE.badMessage);
+  });
+});
+
+describe("someone who sends too much", () => {
+  it("is ignored for a moment, then can go on", async () => {
+    const room = await newRoom();
+    const [ana, fast] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Fast")];
+    for (let i = 0; i < LIMITS.burst + 60; i++) fast.send({ type: "cursor", at: [i, i] });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const seen = ana.received.filter((m) => m.type === "cursor").length;
+    expect(seen).toBeGreaterThan(LIMITS.burst - 5);
+    expect(seen).toBeLessThan(LIMITS.burst + 30);
+    expect(fast.closed).toBe(null);
+    await fast.draw("calm");
+  });
+
+  it("is disconnected if it goes on, and nobody else is", async () => {
+    const room = await newRoom();
+    const [ana, flood] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Flood")];
+    for (let i = 0; i < 1000; i++) flood.send({ type: "cursor", at: [i, i] });
+    await expect.poll(() => flood.closed, { timeout: 5000 }).toBe(CLOSE.tooFast);
+    await ana.draw("fine");
+  });
+
+  it("can't create rooms without end, but someone else still can", async () => {
+    const statuses = [];
+    for (let i = 0; i < 12; i++) statuses.push((await createRoom("203.0.113.7")).status);
+    expect(statuses.slice(0, 10)).toEqual(Array(10).fill(201));
+    expect(statuses.at(-1)).toBe(429);
+    expect((await createRoom("203.0.113.8")).status).toBe(201);
   });
 });
 
@@ -219,6 +359,21 @@ describe("a room's life", () => {
         return status(room);
       })
       .toBe(404);
+  });
+
+  it("goes on for boards made with the first version of the site", async () => {
+    const room = await newRoom();
+    const stub = env.ROOMS.getByName(room);
+    await runInDurableObject(stub, (_, { storage }) => {
+      storage.sql.exec("DROP TABLE items; DROP TABLE people; DROP TABLE chat");
+      storage.kv.delete("tables");
+      storage.sql.exec(`CREATE TABLE items (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, person TEXT NOT NULL,
+        stroke TEXT NOT NULL, UNIQUE (person, id))`);
+      const { kind: _kind, ...stroke } = line("old");
+      storage.sql.exec("INSERT INTO items (id, person, stroke) VALUES (?, 'someone', ?)", stroke.id, JSON.stringify(stroke));
+    });
+    await evictDurableObject(stub);
+    expect((await Visitor.join(room, "Ana")).welcome.items).toMatchObject([{ ...line("old"), by: "someone" }]);
   });
 
   it("can't be used by another website", async () => {

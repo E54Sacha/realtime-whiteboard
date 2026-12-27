@@ -90,11 +90,11 @@ Each day ends on something I can demo.
 
 > **Summary:** Add the other drawing tools and the chat, then make the room survive a bad network and bad visitors. **Result:** I can turn my Wi-Fi off and on and lose nothing.
 
-- [ ] Rectangle, circle, arrow, eraser, undo of my own last action
-- [ ] Chat, and the list of people online
-- [ ] Automatic reconnection, with a visible "reconnecting" state
-- [ ] Board kept 24 hours after the last person leaves, then erased
-- [ ] Limits: message size and rate, people per room, items per board, new rooms
+- [x] Rectangle, circle, arrow, eraser, undo of my own last action
+- [x] Chat, and the list of people online
+- [x] Automatic reconnection, with a visible "reconnecting" state
+- [x] Board kept 24 hours after the last person leaves, then erased
+- [x] Limits: message size and rate, people per room, items per board, new rooms
 - **Demo at the end of the day:** Wi-Fi off, someone else draws, Wi-Fi on: the board is up to date.
 
 ### Day 3: Notes, then real use

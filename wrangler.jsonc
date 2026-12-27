@@ -12,5 +12,10 @@
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+  // Per visitor and per minute. A whole class can share one address, hence the high number of connections.
+  "ratelimits": [
+    { "name": "NEW_ROOMS", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "CONNECTIONS", "namespace_id": "1002", "simple": { "limit": 300, "period": 60 } }
+  ],
+  "migrations":[{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
 }
