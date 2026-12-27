@@ -117,8 +117,8 @@ Each day ends on something I can demo.
 - [x] Load test: 100 simulated users in 10 rooms, median and slowest latency written down as measured: 15 to 17 ms and 254 to 427 ms over three runs
 - [x] Test with two real browsers in CI
 - [x] README with a GIF of two cursors, a diagram, the protocol, and a Wireshark capture of the WebSocket handshake
-- [ ] Security check (no secret and no private email in the history), make the repo public
-- [ ] Portfolio card (`/add-project-to-portfolio`), interview questions in `docs/INTERVIEW.md`, `/learning-log`
+- [x] Security check (no secret and no private email in the history), make the repo public
+- [x] Portfolio card (`/add-project-to-portfolio`), interview questions in `docs/INTERVIEW.md`, `/learning-log`
 - **Demo at the end of the day:** a stranger opens the link, clicks "Open in two tabs", and understands.
 
 ## Definition of done
@@ -133,7 +133,7 @@ Every item must be testable by someone else.
 - [x] A board is still there after everybody has left and come back, and is erased after 24 hours
 - [ ] It works on a phone, with a finger
 - [x] The README gives the latency measured with 100 simulated users, and how to run the test again
-- [ ] Tests pass in CI, and the repo is public with no secret in its history
+- [x] Tests pass in CI, and the repo is public with no secret in its history
 
 ## Risks
 
