@@ -1,4 +1,4 @@
-import type { ClientMessage, Item, Person, Point, ServerMessage, Stroke } from "../shared/protocol";
+import { LIMITS, type ClientMessage, type Item, type Person, type Point, type ServerMessage, type Stroke } from "../shared/protocol";
 
 export type RoomState =
   | { status: "connecting" }
@@ -78,8 +78,11 @@ export class RoomClient {
       case "preview": {
         const { stroke } = message;
         const known = this.live.get(message.id);
-        if (known?.id === stroke.id) known.points.push(...stroke.points);
-        else this.live.set(message.id, stroke);
+        if (known?.id === stroke.id) {
+          // Our own page never goes over the limit: this is someone trying to fill the others' memory.
+          if (known.points.length + stroke.points.length > LIMITS.points) return;
+          known.points.push(...stroke.points);
+        } else this.live.set(message.id, stroke);
         this.cursors.set(message.id, stroke.points.at(-1)!);
         return this.boardChanged();
       }
@@ -87,7 +90,7 @@ export class RoomClient {
       case "added": {
         const { item } = message;
         this.items.push(item);
-        this.pending.delete(item.id);
+        if (this.state.status === "open" && item.by === this.state.you) this.pending.delete(item.id);
         if (this.live.get(item.by)?.id === item.id) this.live.delete(item.by);
         return this.boardChanged();
       }

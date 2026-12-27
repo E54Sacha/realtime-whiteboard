@@ -135,6 +135,32 @@ describe("a room", () => {
     expect(welcome.people.map((p) => p.name).sort()).toEqual(["Ana", "Bo", "Late"]);
   });
 
+  it("doesn't let someone block another person's line by copying its id", async () => {
+    const room = await newRoom();
+    const [ana, eve] = [await Visitor.join(room, "Ana"), await Visitor.join(room, "Eve")];
+    ana.send({ type: "preview", stroke: stroke("ana") });
+    const { id } = (await eve.next("preview")).stroke;
+    eve.send({ type: "add", stroke: { ...stroke("eve"), id } });
+    const first = (await ana.next("added")).item;
+    ana.send({ type: "add", stroke: stroke("ana") });
+    const second = (await ana.next("added")).item;
+    expect(second.id).toBe(id);
+    expect(second.by).not.toBe(first.by);
+  });
+
+  it("refuses more lines when the board is too heavy, and still opens", async () => {
+    const room = await newRoom();
+    const ana = await Visitor.join(room, "Ana");
+    const points = Array.from({ length: LIMITS.points }, (_, i): [number, number] => [1000 + i, 1000]);
+    const enough = Math.ceil(LIMITS.boardLength / JSON.stringify(points).length);
+    for (let i = 0; i < enough; i++) ana.send({ type: "add", stroke: { ...stroke(`big-${i}`), points } });
+    await expect.poll(() => ana.closed, { timeout: 10_000 }).toBe(CLOSE.boardFull);
+
+    const late = await Visitor.join(room, "Late");
+    late.send({ type: "cursor", at: [1, 1] });
+    expect(late.closed).toBe(null);
+  }, 20_000);
+
   it("is full at some point", async () => {
     const room = await newRoom();
     for (let i = 0; i < LIMITS.people; i++) await Visitor.join(room, `Person ${i}`);

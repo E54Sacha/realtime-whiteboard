@@ -14,6 +14,7 @@ export const LIMITS = {
   name: 24,
   people: 20,
   items: 5000,
+  boardLength: 4_000_000, // characters for all items together: a newcomer receives them in one message
 };
 /** The page sends its cursor and its line at most this often. */
 export const SEND_EVERY = 50; // ms, so 20 times per second

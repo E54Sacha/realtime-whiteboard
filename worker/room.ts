@@ -18,9 +18,10 @@ export class Room extends DurableObject<Env> {
   async create(): Promise<void> {
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS items (
       seq    INTEGER PRIMARY KEY AUTOINCREMENT,
-      id     TEXT NOT NULL UNIQUE,
+      id     TEXT NOT NULL,
       person TEXT NOT NULL,
-      stroke TEXT NOT NULL
+      stroke TEXT NOT NULL,
+      UNIQUE (person, id) -- ids are chosen by the pages: nobody can take someone else's
     )`);
     this.ctx.storage.kv.put("created", Date.now());
     await this.ctx.storage.setAlarm(Date.now() + KEEP);
@@ -73,20 +74,26 @@ export class Room extends DurableObject<Env> {
   }
 
   private add(socket: WebSocket, person: Person, stroke: Stroke): void {
-    const { sql } = this.ctx.storage;
-    const count = sql.exec<{ n: number }>("SELECT count(*) AS n FROM items").one().n;
-    if (count >= LIMITS.items) return socket.close(CLOSE.boardFull, "This board is full");
-    // The same item sent twice (after a lost connection) is saved once.
+    const { sql, kv } = this.ctx.storage;
+    // Kept up to date here, because counting would read the whole board again for each new line.
+    const used = kv.get<{ items: number; length: number }>("used") ?? { items: 0, length: 0 };
+    const text = JSON.stringify(stroke);
+    if (used.items >= LIMITS.items || used.length + text.length > LIMITS.boardLength) {
+      return socket.close(CLOSE.boardFull, "This board is full");
+    }
+    // The same item sent twice by the same person is saved once.
     const saved = sql
       .exec<{ seq: number }>(
-        "INSERT INTO items (id, person, stroke) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING RETURNING seq",
+        "INSERT INTO items (id, person, stroke) VALUES (?, ?, ?) ON CONFLICT (person, id) DO NOTHING RETURNING seq",
         stroke.id,
         person.id,
-        JSON.stringify(stroke),
+        text,
       )
       .toArray()[0];
+    if (!saved) return;
+    kv.put("used", { items: used.items + 1, length: used.length + text.length });
     // Everyone, the author included: that's how their page learns the item's number.
-    if (saved) this.send({ type: "added", item: { ...stroke, seq: saved.seq, by: person.id } });
+    this.send({ type: "added", item: { ...stroke, seq: saved.seq, by: person.id } });
   }
 
   async webSocketClose(socket: WebSocket): Promise<void> {
