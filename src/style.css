@@ -612,7 +612,37 @@ input {
   }
 }
 
-@media (max-width: 760px) and (orientation: portrait) {
+/* Half of a computer's screen (the board opened twice): wider than high, so everything stays on one line, closer together. */
+@media (max-width: 819px) and (min-height: 501px) {
+  .tray {
+    gap: 8px;
+    padding: 0 4px;
+  }
+  .markers {
+    gap: 0;
+  }
+  .marker,
+  .tools button,
+  .sizes button {
+    width: clamp(30px, 5.2vw, 42px);
+  }
+  .marker::before {
+    inset-inline: 5px;
+  }
+}
+
+@media (max-width: 760px) and (orientation: portrait), (max-width: 599px) and (min-height: 501px) {
+  .marker,
+  .tools button,
+  .sizes button {
+    width: 42px;
+  }
+  .marker::before {
+    inset-inline: 9px;
+  }
+  .tray {
+    gap: 28px;
+  }
   .room .tray {
     flex-wrap: wrap;
     row-gap: 14px;
@@ -639,6 +669,12 @@ input {
 }
 
 @media (max-width: 389px) {
+  .tools {
+    gap: 4px;
+  }
+  .tools button {
+    width: 38px;
+  }
   .marker,
   .sizes button {
     width: 35px;

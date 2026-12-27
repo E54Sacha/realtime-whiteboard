@@ -107,15 +107,16 @@ Each day ends on something I can demo.
 - [ ] Me: use it for 10 minutes with someone, or on two devices, and write down what's annoying
 - [ ] Fixes and upgrades found by using it for real, added here as I find them
   - [x] Opened a few seconds after an update, the page could miss its style sheet and its canvas grew without end: fixed size, and the page repairs itself
+  - [x] On half a laptop's screen (the side-by-side page), the pen and the thickest line were cut off, and on 320-pixel phones the pen and undo: everything fits now, and a test checks it
 - **Demo at the end of the day:** a real brainstorm on it, from two devices.
 
 ### Day 4: Measure and ship
 
 > **Summary:** Measure how it behaves with many people, explain how it works, and publish. **Result:** the repo is public with real numbers, and Project 8 has its card.
 
-- [ ] Load test: 100 simulated users in 10 rooms, median and slowest latency written down as measured
-- [ ] Test with two real browsers in CI
-- [ ] README with a GIF of two cursors, a diagram, the protocol, and a Wireshark capture of the WebSocket handshake
+- [x] Load test: 100 simulated users in 10 rooms, median and slowest latency written down as measured: 15 to 17 ms and 254 to 427 ms over three runs
+- [x] Test with two real browsers in CI
+- [x] README with a GIF of two cursors, a diagram, the protocol, and a Wireshark capture of the WebSocket handshake
 - [ ] Security check (no secret and no private email in the history), make the repo public
 - [ ] Portfolio card (`/add-project-to-portfolio`), interview questions in `docs/INTERVIEW.md`, `/learning-log`
 - **Demo at the end of the day:** a stranger opens the link, clicks "Open in two tabs", and understands.
@@ -125,13 +126,13 @@ Each day ends on something I can demo.
 Every item must be testable by someone else.
 
 - [ ] Two people on different devices open the same link, draw at the same time, and see the same board
-- [ ] A person who loses the connection for 30 seconds comes back to the current board without reloading the page
-- [ ] Two people who move and edit the same note at once end up with the same note
-- [ ] Undo removes my last action, and never someone else's
-- [ ] A message that is too big, badly formed or sent too fast doesn't disturb the others in the room
-- [ ] A board is still there after everybody has left and come back, and is erased after 24 hours
+- [x] A person who loses the connection for 30 seconds comes back to the current board without reloading the page
+- [x] Two people who move and edit the same note at once end up with the same note
+- [x] Undo removes my last action, and never someone else's
+- [x] A message that is too big, badly formed or sent too fast doesn't disturb the others in the room
+- [x] A board is still there after everybody has left and come back, and is erased after 24 hours
 - [ ] It works on a phone, with a finger
-- [ ] The README gives the latency measured with 100 simulated users, and how to run the test again
+- [x] The README gives the latency measured with 100 simulated users, and how to run the test again
 - [ ] Tests pass in CI, and the repo is public with no secret in its history
 
 ## Risks

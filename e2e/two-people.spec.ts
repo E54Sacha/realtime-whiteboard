@@ -99,6 +99,21 @@ test("after 30 seconds without a connection, both boards are the same again", as
   await expectInk(ana, 0.6);
 });
 
+test("every button fits on the screen: small phone, phone, half a laptop, laptop", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create a board" }).click();
+  await join(page, "Ana");
+  for (const [width, height] of [[320, 568], [390, 760], [640, 360], [640, 560], [683, 605], [810, 700], [1366, 650]] as const) {
+    await page.setViewportSize({ width, height });
+    const cut = await page.locator(".room button").evaluateAll((buttons) =>
+      buttons
+        .filter((b) => b.getBoundingClientRect().left < 0 || b.getBoundingClientRect().right > innerWidth)
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent),
+    );
+    expect(cut, `${width} × ${height}`).toEqual([]);
+  }
+});
+
 test("someone alone can open the same board twice, side by side", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "side by side" }).click();
