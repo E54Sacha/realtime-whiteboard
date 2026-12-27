@@ -79,7 +79,7 @@ Each day ends on something I can demo.
 
 > **Summary:** Write the message protocol and the room's server, then a page where a pen stroke appears live in another browser. It goes online on the first day, because a network project that only works on my own computer proves nothing. **Result:** I draw on my phone and it appears on my computer.
 
-- [ ] Me: create a free Cloudflare account (Claude opens the page)
+- [x] Me: create a free Cloudflare account (Claude opens the page)
 - [x] Shared message types, with checks on everything the server receives
 - [x] Room server: join with a nickname, leave, send to everyone, send the board to newcomers; with tests
 - [x] Page: create a room, share the link, pen with colours, other people's cursors
