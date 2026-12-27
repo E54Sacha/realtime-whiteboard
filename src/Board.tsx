@@ -11,6 +11,9 @@ export type Pen = { tool: Tool } & Pick<Drawing, "color" | "size">;
 const MIN_STEP = 3;
 const ERASER = 11; // radius in screen pixels: the same under a finger on a small screen
 
+/** Not in the style sheet: if it failed to load, a canvas would take the size of its pixels, get more pixels, and so on. */
+const FILL = { position: "absolute", inset: 0, width: "100%", height: "100%" } as const;
+
 /** Two canvases on top of each other: finished items below, what's being drawn above.
  *  So a moving line only redraws itself, not the thousands of items under it. */
 export function Board(props: { client: RoomClient; pen: Pen; people: Person[]; you: string; onOpenNote: (key: string) => void }) {
@@ -34,9 +37,10 @@ export function Board(props: { client: RoomClient; pen: Pen; people: Person[]; y
 
   return (
     <div className="board">
-      <canvas ref={finished} />
+      <canvas ref={finished} style={FILL} />
       <canvas
         ref={moving}
+        style={FILL}
         className={pen.tool === "eraser" ? "board-input erasing" : "board-input"}
         aria-label="Whiteboard. Draw with a mouse, a finger or a pen."
       />

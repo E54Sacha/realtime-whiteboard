@@ -106,6 +106,7 @@ Each day ends on something I can demo.
 - [x] "Open in two tabs" button. Built as one page with the board twice, side by side: with two tabs, you never see both at once
 - [ ] Me: use it for 10 minutes with someone, or on two devices, and write down what's annoying
 - [ ] Fixes and upgrades found by using it for real, added here as I find them
+  - [x] Opened a few seconds after an update, the page could miss its style sheet and its canvas grew without end: fixed size, and the page repairs itself
 - **Demo at the end of the day:** a real brainstorm on it, from two devices.
 
 ### Day 4: Measure and ship

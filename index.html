@@ -10,6 +10,22 @@
     <meta name="description" content="A whiteboard several people draw on at the same time. Share the link, no account needed." />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <title>Whiteboard</title>
+    <script>
+      // For a few seconds after an update, the page can arrive before its new files: try again, at most every 30 seconds.
+      // The style sheet is checked by one of its variables, because browsers don't report a wrong one as an error.
+      const repair = () => {
+        const root = document.getElementById("root");
+        if (root.hasChildNodes() && getComputedStyle(root).getPropertyValue("--wall")) return;
+        try {
+          if (Date.now() - (sessionStorage.getItem("reloaded") ?? 0) < 30000) return;
+          sessionStorage.setItem("reloaded", Date.now());
+          location.reload();
+        } catch {
+          // No storage: we couldn't tell whether we've already tried.
+        }
+      };
+      addEventListener("load", () => setTimeout(repair, 2000)); // React draws the page a moment after "load"
+    </script>
   </head>
   <body>
     <div id="root"></div>
