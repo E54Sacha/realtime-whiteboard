@@ -8,9 +8,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "types": "wrangler types",
-    "check": "tsc -p tsconfig.json && tsc -p worker/tsconfig.json",
+    "check": "tsc -p tsconfig.json && tsc -p worker/tsconfig.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
-    "deploy": "npm run types && npm run check && npm run build && wrangler deploy"
+    "deploy": "npm run types && npm run check && npm run build && wrangler deploy",
+    "test:browsers": "playwright test",
+    "load": "node load/load-test.ts"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^6.0.1",
@@ -21,6 +23,8 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.4",
     "@cloudflare/vitest-plugin": "^1.13.2",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^24.19.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
@@ -28,5 +32,6 @@
     "vite": "^8.4.6",
     "vitest": "^5.1.2",
     "wrangler": "^4.177.0"
-  }
+  },
+  "license": "MIT"
 }
