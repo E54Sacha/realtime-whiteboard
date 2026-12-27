@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "realtime-whiteboard",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-20",
+  // The page (built by Vite) and the API share one address. Unknown paths get index.html: the page reads /r/<room> itself.
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // One Durable Object per room: a small server with its own SQLite storage.
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}
